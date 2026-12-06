@@ -10,7 +10,7 @@ RUN go mod download
 COPY . .
 RUN $(go env GOPATH)/bin/task build
 
-FROM alpine:3.24.3
+FROM alpine:3.24.4
 RUN apk update && apk add --no-cache ca-certificates
 WORKDIR /
 COPY --from=build /app/dist/speedtest_exporter .
