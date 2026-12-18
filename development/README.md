@@ -27,10 +27,10 @@ first 15–30 minutes. The dashboards default to the last 24 hours and refresh e
 5 minutes.
 
 A probe takes 30–60 seconds — it runs a real speedtest against speedtest.net,
-so it needs internet access and **moves a few hundred MB every time**. Both
-VictoriaMetrics and Prometheus scrape the same two targets (`nearest` and
-`berlin`) every 5 minutes, so the stack runs four probes per interval. Drop one
-of the two scrapers in `development/compose.yml` if that is too much; lower
+so it needs internet access and **moves a few hundred MB every time**.
+Prometheus scrapes two targets (`nearest` and `berlin`) every 5 minutes and
+forwards the samples to VictoriaMetrics with `remote_write`, so each target is
+probed once per interval and both dashboards show the same data. Lower
 `scrape_interval` in `development/compose.yml` if you want the charts to fill
 faster, and remember it costs bandwidth.
 
@@ -40,7 +40,7 @@ faster, and remember it costs bandwidth.
 - job_name: speedtest_exporter
   metrics_path: /probe
   scrape_interval: 5m
-  scrape_timeout: 2m
+  scrape_timeout: 150s
   params:
     target: ["nearest"]
   static_configs:
@@ -63,7 +63,7 @@ the results stay apart:
 - job_name: speedtest_berlin
   metrics_path: /probe
   scrape_interval: 5m
-  scrape_timeout: 2m
+  scrape_timeout: 150s
   params:
     target: ["berlin"]
     server_id: ["17982"]
@@ -75,8 +75,7 @@ the results stay apart:
 ```
 
 Probes are serialised: a second probe that arrives while one is running waits,
-and if it waits more than 30 seconds it reports `speedtest_status 0` instead of
-measuring. Stagger the intervals if you add several targets.
+and if it waits more than 30 seconds it gets HTTP 503 instead of measuring. Stagger the intervals if you add several targets.
 
 ## Editing the dashboard
 

@@ -79,6 +79,8 @@ func TestProbeParams(t *testing.T) {
 		{"server only", "/probe?server_id=1234", "speedtest", 1234, false},
 		{"target and server", "/probe?target=berlin&server_id=1234", "berlin", 1234, false},
 		{"invalid server id", "/probe?server_id=abc", "", 0, true},
+		{"negative server id", "/probe?server_id=-1", "", 0, true},
+		{"malformed query", "/probe?target=berlin&server_id=%GG", "", 0, true},
 		{"invalid utf-8 target", "/probe?target=%FF", "", 0, true},
 	}
 
@@ -137,5 +139,33 @@ func TestWithProbeSlotGivesUpOnTimeout(t *testing.T) {
 
 	if withProbeSlot(ctx, func() { t.Error("fn ran while the slot was taken") }) {
 		t.Error("withProbeSlot() = true, want false when the slot stays busy")
+	}
+}
+
+func TestWithProbeSlotSkipsCancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	// The slot is free, so only the up-front ctx check can stop fn.
+	for range 50 {
+		if withProbeSlot(ctx, func() { t.Fatal("fn ran for a cancelled context") }) {
+			t.Fatal("withProbeSlot() = true, want false for a cancelled context")
+		}
+	}
+}
+
+func TestHandlerRejectsWhenBusy(t *testing.T) {
+	probeSlot <- struct{}{}
+	defer func() { <-probeSlot }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+
+	req := httptest.NewRequest(http.MethodGet, "/probe", nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	Handler(Config{MaxConnections: 1}).ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
 	}
 }

@@ -74,7 +74,7 @@
                       },
                       "spec": {
                         "editorMode": "code",
-                        "expr": "avg(speedtest_download_speed_bps{job=~\"$job\",target=~\"$target\"})",
+                        "expr": "avg(avg_over_time(speedtest_download_speed_bps{job=~\"$job\",target=~\"$target\"}[$__interval]))",
                         "format": "time_series",
                         "legendFormat": "Download",
                         "range": true
@@ -96,7 +96,7 @@
                       },
                       "spec": {
                         "editorMode": "code",
-                        "expr": "avg(speedtest_upload_speed_bps{job=~\"$job\",target=~\"$target\"})",
+                        "expr": "avg(avg_over_time(speedtest_upload_speed_bps{job=~\"$job\",target=~\"$target\"}[$__interval]))",
                         "format": "time_series",
                         "legendFormat": "Upload",
                         "range": true
@@ -743,7 +743,7 @@
                       "spec": {
                         "editorMode": "code",
                         "exemplar": false,
-                        "expr": "speedtest_status{job=~\"$job\",target=~\"$target\"}",
+                        "expr": "last_over_time(speedtest_status{job=~\"$job\",target=~\"$target\"}[$__range])",
                         "format": "table",
                         "instant": true,
                         "legendFormat": "__auto",

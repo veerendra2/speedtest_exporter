@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 	"unicode/utf8"
@@ -36,6 +37,12 @@ var probeSlot = make(chan struct{}, 1)
 // speedtest runs at a time. It reports false if the slot did not free up within
 // probeSlotWait, or if ctx ended first.
 func withProbeSlot(ctx context.Context, fn func()) bool {
+	// select picks randomly when both cases are ready, so check ctx first or an
+	// abandoned request could still start a speedtest.
+	if ctx.Err() != nil {
+		return false
+	}
+
 	wait, cancel := context.WithTimeout(ctx, probeSlotWait)
 	defer cancel()
 
@@ -50,7 +57,7 @@ func withProbeSlot(ctx context.Context, fn func()) bool {
 }
 
 type Config struct {
-	MaxConnections int `env:"MAX_CONNECTIONS" default:"4" help:"Number of parallel TCP streams for bandwidth test (1 = low data usage, 4–8 = accurate)"`
+	MaxConnections int `env:"MAX_CONNECTIONS" default:"4" help:"Number of parallel TCP streams for bandwidth test (1 = low data usage, 4-8 = accurate)"`
 }
 
 var (
@@ -96,7 +103,8 @@ var (
 // probe is one Prometheus scrape: a single speedtest against one server,
 // collected into a registry that lives only for that request.
 type probe struct {
-	// ctx is the request context, so a caller that goes away stops the test.
+	// ctx is the request context bounded by ProbeTimeout, so a caller that goes
+	// away stops the test.
 	ctx      context.Context
 	target   string
 	serverID int
@@ -129,19 +137,7 @@ func statusValue(successCount int) float64 {
 func (p *probe) Collect(ch chan<- prometheus.Metric) {
 	start := time.Now()
 
-	ctx, cancel := context.WithTimeout(p.ctx, ProbeTimeout)
-	defer cancel()
-
-	successCount := 0
-	var user *speedtest.User
-	var server *speedtest.Server
-
-	ran := withProbeSlot(ctx, func() {
-		successCount, user, server = p.run(ctx, ch)
-	})
-	if !ran {
-		slog.Warn("Another speedtest is still running, reporting this probe as failed", "target", p.target)
-	}
+	successCount, user, server := p.run(p.ctx, ch)
 
 	statVal := statusValue(successCount)
 
@@ -171,16 +167,17 @@ func (p *probe) run(ctx context.Context, ch chan<- prometheus.Metric) (int, *spe
 		return successCount, nil, nil
 	}
 
-	// When a specific server is configured, fetch it directly — avoids fetching and
-	// pinging the full server list. Falls back to nearest on error.
+	// An explicit server is fetched directly, which avoids fetching and pinging
+	// the full server list. If it cannot be found the probe fails: measuring the
+	// nearest server instead would put wrong data under this target.
 	var server *speedtest.Server
 	if p.serverID != 0 {
 		server, err = p.client.FetchServerByIDContext(ctx, strconv.Itoa(p.serverID))
 		if err != nil {
-			slog.Warn("Requested server not found, falling back to nearest", "server_id", p.serverID, "error", err)
+			slog.Error("Failed to fetch requested server", "server_id", p.serverID, "error", err)
+			return successCount, nil, nil
 		}
-	}
-	if server == nil {
+	} else {
 		serverList, err := p.client.FetchServerListContext(ctx)
 		if err != nil {
 			slog.Error("Failed to fetch servers", "error", err)
@@ -207,13 +204,15 @@ func (p *probe) run(ctx context.Context, ch chan<- prometheus.Metric) (int, *spe
 		"user_isp", user.Isp,
 	)
 
+	// Skip the later tests once the probe is over: they would only hold the
+	// slot and waste bandwidth.
 	if pingTest(ctx, server, p.target, ch) {
 		successCount++
 	}
-	if downloadTest(ctx, server, p.target, ch) {
+	if ctx.Err() == nil && downloadTest(ctx, server, p.target, ch) {
 		successCount++
 	}
-	if uploadTest(ctx, server, p.target, ch) {
+	if ctx.Err() == nil && uploadTest(ctx, server, p.target, ch) {
 		successCount++
 	}
 
@@ -291,7 +290,12 @@ func uploadTest(ctx context.Context, server *speedtest.Server, target string, ch
 // probeParams reads the per-scrape target name and server ID from the query
 // string. server_id 0 means the SDK picks the nearest server.
 func probeParams(r *http.Request) (string, int, error) {
-	query := r.URL.Query()
+	// URL.Query drops malformed pairs silently, which would turn a typo into a
+	// nearest-server probe.
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return "", 0, fmt.Errorf("invalid query string: %w", err)
+	}
 
 	target := query.Get("target")
 	if target == "" {
@@ -306,8 +310,8 @@ func probeParams(r *http.Request) (string, int, error) {
 	serverID := 0
 	if param := query.Get("server_id"); param != "" {
 		id, err := strconv.Atoi(param)
-		if err != nil {
-			return "", 0, fmt.Errorf("invalid server_id %q: must be a number", param)
+		if err != nil || id < 0 {
+			return "", 0, fmt.Errorf("invalid server_id %q: must be a non-negative number", param)
 		}
 		serverID = id
 	}
@@ -331,8 +335,17 @@ func Handler(cfg Config) http.Handler {
 			return
 		}
 
-		registry := prometheus.NewRegistry()
-		registry.MustRegister(&probe{ctx: r.Context(), target: target, serverID: serverID, client: client})
-		promhttp.HandlerFor(registry, promhttp.HandlerOpts{}).ServeHTTP(w, r)
+		ctx, cancel := context.WithTimeout(r.Context(), ProbeTimeout)
+		defer cancel()
+
+		ran := withProbeSlot(ctx, func() {
+			registry := prometheus.NewRegistry()
+			registry.MustRegister(&probe{ctx: ctx, target: target, serverID: serverID, client: client})
+			promhttp.HandlerFor(registry, promhttp.HandlerOpts{}).ServeHTTP(w, r)
+		})
+		if !ran {
+			slog.Warn("Another speedtest is still running, rejecting this probe", "target", target)
+			http.Error(w, "another speedtest is still running", http.StatusServiceUnavailable)
+		}
 	})
 }

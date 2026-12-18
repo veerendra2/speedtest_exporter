@@ -76,6 +76,14 @@ services:
 `target` is a name you choose; it becomes the `target` label on every metric
 from that probe, so one exporter can measure several servers side by side.
 
+> **Upgrading from an earlier version:** speedtests no longer run on `/metrics`.
+> An existing scrape job still gets HTTP 200 there but collects no speedtest
+> results. Point it at `metrics_path: /probe` (see
+> [Prometheus Configuration](#prometheus-configuration)). Also changed: every
+> metric now has a `target` label, the global `SERVER_ID` setting is replaced
+> by the per-scrape `server_id` parameter, and the scrape duration metric is
+> now `speedtest_probe_duration_seconds` (was `speedtest_scrape_duration_seconds`).
+
 ## Exported Metrics
 
 ```text
@@ -124,7 +132,7 @@ scrape_configs:
   - job_name: "speedtest"
     metrics_path: /probe
     scrape_interval: 1h
-    scrape_timeout: 2m
+    scrape_timeout: 150s
     params:
       target: ["nearest"] # becomes the target label
     static_configs:
@@ -147,7 +155,7 @@ scrape_configs:
   - job_name: "speedtest_nearest"
     metrics_path: /probe
     scrape_interval: 1h
-    scrape_timeout: 2m
+    scrape_timeout: 150s
     params:
       target: ["nearest"]
     static_configs:
@@ -159,7 +167,7 @@ scrape_configs:
   - job_name: "speedtest_berlin"
     metrics_path: /probe
     scrape_interval: 1h
-    scrape_timeout: 2m
+    scrape_timeout: 150s
     params:
       target: ["berlin"]
       server_id: ["17982"]
@@ -173,11 +181,16 @@ scrape_configs:
 **Notes:**
 
 - Server selection is per scrape, via `server_id` in the query string. There is
-  no global setting — that is what makes one exporter serve several servers. If
-  the requested server is unavailable, the nearest one is used instead.
+  no global setting — that is what makes one exporter serve several servers.
+  Omit `server_id` for the nearest server. If the requested server cannot be
+  found the probe fails (`speedtest_status 0`) instead of measuring another
+  server under the same `target`.
 - Probes are serialised — one speedtest at a time, because two at once measure
-  each other. A probe that has to wait more than 30 seconds reports
-  `speedtest_status 0` rather than a wrong number.
+  each other. A probe that has to wait more than 30 seconds gets HTTP 503
+  rather than a wrong number. Stagger your scrapes so they do not overlap.
+- A probe is bounded by 2 minutes, so keep `scrape_timeout` above that (150s).
+- `/probe` runs a real speedtest and is unauthenticated: do not expose it to
+  untrusted networks.
 
 ## Resource Usage
 

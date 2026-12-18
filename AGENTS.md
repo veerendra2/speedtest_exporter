@@ -154,7 +154,7 @@ if err != nil {
 ### speedtest-go SDK Usage Rules
 
 - Always create a `*speedtest.Speedtest` client via `speedtest.New(...)` with `MaxConnections` and `PingMode: speedtest.TCP`; store it in `Exporter`. Never call package-level functions (`speedtest.FetchServers`, `speedtest.FetchUserInfo`) as they share a global client.
-- When the probe asks for a specific `server_id`, use `client.FetchServerByIDContext(ctx, id)` to avoid fetching and pinging the entire server list. Fall back to `client.FetchServerListContext(ctx)` only when needed.
+- When the probe asks for a specific `server_id`, use `client.FetchServerByIDContext(ctx, id)` to avoid fetching and pinging the entire server list. Fall back to `client.FetchServerListContext(ctx)` only when no `server_id` is given (nearest server); never when an explicit ID fails.
 - Always use the `*Context` variants (`FetchUserInfoContext`, `FetchServerByIDContext`, `FetchServerListContext`). The non-context variants use `context.Background()` with `http.DefaultClient`, which has no timeout, so a stalled API hangs the probe forever.
 - After each test round, always call **both**:
   ```go
@@ -173,7 +173,7 @@ if err != nil {
 - **`internal/collector/collector.go`** — Prometheus collector; runs ping → download → upload on each scrape; handles server selection with fallback to nearest server. Key invariants:
   - `Exporter` holds a dedicated `*speedtest.Speedtest` client (never use package-level `speedtest.Fetch*` functions).
   - `server.Context.Reset()` followed by `server.Context.Snapshots().Clean()` **must** be called after every test run to prevent unbounded memory growth. NOTE: `server.Context` is the shared `*speedtest.Speedtest` client, not per-server state — this is why only one probe may run at a time.
-  - Probes are serialised by `probeSlot` (a one-slot channel). Two speedtests at once steal bandwidth from each other and both report wrong speeds. `withProbeSlot` gives up after `probeSlotWait` (30 s), well inside `ProbeTimeout`, so the `speedtest_status 0` failure reaches the scraper before it times out.
+  - Probes are serialised by `probeSlot` (a one-slot channel). Two speedtests at once steal bandwidth from each other and both report wrong speeds. `Handler` takes the slot with `withProbeSlot`, which gives up after `probeSlotWait` (30 s) and answers HTTP 503; slot wait and probe share one `ProbeTimeout` context, so recommend `scrape_timeout: 150s` to leave the scraper room to read the response.
   - `probe.ctx` is the HTTP request context, so a caller that disconnects stops the running speedtest. `target` must be valid UTF-8 — checked in `probeParams`, because an invalid label value panics `MustNewConstMetric`.
   - Each request gets its own `prometheus.Registry` and its own `probe` value. Never put per-scrape state on a shared struct; that was a data race and a way to pin the wrong server ID permanently.
   - All three test helpers (`pingTest`, `downloadTest`, `uploadTest`) accept a `context.Context` and call the `*Context` SDK variants — never the plain `PingTest`/`DownloadTest`/`UploadTest`.
@@ -213,9 +213,11 @@ Every metric above carries a `target` label. The status metric also carries the 
 GET /probe?target=berlin&server_id=1234
 ```
 
-**Fallback behavior:** If the requested server ID is not found, the exporter automatically selects the nearest server. There is no global `SERVER_ID` setting: server selection is per scrape, which is what lets one exporter measure several servers.
+**No fallback:** If the requested server ID cannot be fetched, the probe fails (`speedtest_status 0`); it never silently measures the nearest server. Omit `server_id` (or use `0`) for the nearest server. There is no global `SERVER_ID` setting: server selection is per scrape, which is what lets one exporter measure several servers.
 
-**Invalid input:** A non-numeric `server_id` returns HTTP 400.
+**Invalid input:** A malformed query string, a non-numeric or negative `server_id`, or a non-UTF-8 `target` returns HTTP 400.
+
+**Busy:** If another probe holds the slot for more than `probeSlotWait` (30 s), the request gets HTTP 503.
 
 All probe metrics carry the `target` label, so one exporter can serve several targets without their series colliding. Prometheus scrape configs should relabel `instance` from `__param_target`, since every probe comes from the same exporter address.
 
@@ -229,4 +231,4 @@ Build-time version info is injected into `github.com/veerendra2/gopackages/versi
 - Production images use `gcr.io/distroless/static:nonroot`; published to `ghcr.io/veerendra2/speedtest_exporter`.
 - Dev image uses `alpine:3.23.3` (see `Dockerfile`).
 - Dev stack: `task dev` (or `docker compose -f development/compose.yml up --build -d`) starts the exporter + VictoriaMetrics + Grafana with the dashboard provisioned. See `development/README.md`.
-- Recommended Prometheus scrape config: `metrics_path: /probe`, `scrape_interval: 1h`, `scrape_timeout: 2m`, `params.target`, and `instance` relabelled from `__param_target`.
+- Recommended Prometheus scrape config: `metrics_path: /probe`, `scrape_interval: 1h`, `scrape_timeout: 150s`, `params.target`, and `instance` relabelled from `__param_target`.

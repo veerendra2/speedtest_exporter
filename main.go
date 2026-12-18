@@ -69,8 +69,7 @@ func main() {
 
 	go func() {
 		if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-			slog.Error("Server died unexpectedly.", "error", err)
-			return
+			log.Fatalf("Server died unexpectedly: %v", err)
 		}
 		slog.Info("Server stopped.")
 	}()

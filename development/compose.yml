@@ -10,22 +10,22 @@ services:
       - "8080:8080"
     networks:
       - dev
+    # Longer than the exporter's graceful shutdown (ProbeTimeout + 10s), so a
+    # running speedtest is not killed after Compose's default 10s.
+    stop_grace_period: 140s
     restart: unless-stopped
 
+  # Receives samples from Prometheus (remote_write) and does not scrape, so each
+  # target is probed once per interval instead of once per datastore.
   victoriametrics:
     image: victoriametrics/victoria-metrics:latest
     container_name: speedtest_exporter_dev_victoriametrics
     command:
-      - "-promscrape.config=/scrape.yml"
       - "-retentionPeriod=30d"
     volumes:
       - victoriametrics_data:/victoria-metrics-data
-    configs:
-      - source: scrape.yml
-        target: /scrape.yml
-        mode: 444
     ports:
-      - "8428:8428"
+      - "127.0.0.1:8428:8428"
     networks:
       - dev
     restart: unless-stopped
@@ -39,7 +39,6 @@ services:
     volumes:
       - prometheus_data:/prometheus
     configs:
-      # Same file VictoriaMetrics reads: this scrape config is valid for both.
       - source: scrape.yml
         target: /etc/prometheus/prometheus.yml
         mode: 444
@@ -96,11 +95,14 @@ configs:
     content: |
       ---
       # Every probe is a real speedtest: a few hundred MB of traffic each.
+      remote_write:
+        - url: http://victoriametrics:8428/api/v1/write
+
       scrape_configs:
         - job_name: speedtest_exporter
           metrics_path: /probe
           scrape_interval: 5m
-          scrape_timeout: 2m
+          scrape_timeout: 150s
           params:
             # A name for this measurement, not an address: it only becomes the
             # target label. The server is chosen by server_id (or nearest).
@@ -115,7 +117,7 @@ configs:
         - job_name: speedtest_berlin
           metrics_path: /probe
           scrape_interval: 5m
-          scrape_timeout: 2m
+          scrape_timeout: 150s
           params:
             target: ["berlin"]
             server_id: ["17982"]
