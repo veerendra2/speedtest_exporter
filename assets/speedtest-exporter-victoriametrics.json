@@ -743,7 +743,7 @@
                       "spec": {
                         "editorMode": "code",
                         "exemplar": false,
-                        "expr": "last_over_time(speedtest_status{job=~\"$job\",target=~\"$target\"}[$__range])",
+                        "expr": "last_over_time(speedtest_status{job=~\"$job\",target=~\"$target\"}[$__range]) and topk by (job, instance, target) (1, timestamp(last_over_time(speedtest_status{job=~\"$job\",target=~\"$target\"}[$__range])))",
                         "format": "table",
                         "instant": true,
                         "legendFormat": "__auto",
@@ -764,7 +764,6 @@
                       "include": {
                         "names": [
                           "target",
-                          "Time",
                           "distance",
                           "server_country",
                           "server_id",
@@ -786,7 +785,6 @@
                       "includeByName": {},
                       "indexByName": {
                         "target": 0,
-                        "Time": 1,
                         "distance": 2,
                         "server_id": 3,
                         "server_country": 4,
