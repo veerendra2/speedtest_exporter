@@ -32,7 +32,9 @@ kos:
       - ghcr.io/veerendra2/speedtest_exporter
     tags:
       - "{{.Version}}"
-      - latest
+      # Empty for pre-releases (v2.0.0-rc.1), and GoReleaser drops empty tags,
+      # so a release candidate never moves latest.
+      - '{{ if not .Prerelease }}latest{{ end }}'
     bare: true
     preserve_import_paths: false
     platforms:
@@ -49,6 +51,11 @@ archives:
       {{- else if eq .Arch "386" }}i386
       {{- else }}{{ .Arch }}{{ end }}
       {{- if .Arm }}v{{ .Arm }}{{ end }}
+
+release:
+  # Marks tags with a suffix (v2.0.0-rc.1) as GitHub pre-releases, so they are
+  # not shown as the latest release.
+  prerelease: auto
 
 changelog:
   sort: asc
